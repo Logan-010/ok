@@ -1,0 +1,8 @@
+lib: [
+  "_build/install/default/lib/ok/META"
+  "_build/install/default/lib/ok/dune-package"
+  "_build/install/default/lib/ok/opam"
+]
+bin: [
+  "_build/install/default/bin/ok"
+]

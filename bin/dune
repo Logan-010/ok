@@ -1,0 +1,4 @@
+(executable
+ (public_name ok)
+ (name main)
+ (libraries mirage-crypto argon2))

@@ -1,81 +1,84 @@
 module Cipher = Mirage_crypto.Chacha20
 
-type mode = Help | Encrypt | Decrypt
+type mode =
+  | Encrypt
+  | Decrypt
+
+type pending =
+  | Key
+  | Input
+  | Output
+
 type cli = {
-  input: string option;
-  output: string option;
-  key: string option;
-  mode: mode;
+  input  : string option;
+  output : string option;
+  key    : string option;
+  mode   : mode;
 }
+let help = "ok! - a simple cli tool for en/decryption.\nUSAGE:\n\tok -<FLAG(s)> <?ARG(s)>\nFLAGS:\n\te - encrypt\n\td - decrypt\n\ti - input path\n\to - output path\n\tk - key file"
 
-let args =
-  let input_ref = ref None in
-  let output_ref = ref None in
-  let key_ref = ref None in
-  let mode_ref = ref None in
+let parse argv =
+  let rec loop pending input output key mode = function
+    | [] ->
+        (match pending with
+         | Some _ ->
+             invalid_arg "Missing path"
+         | None ->
+             match mode with
+             | None ->
+               Out_channel.output_string stderr help;
+               Out_channel.flush stderr;
+               exit 0
+             | Some mode ->
+                 { input; output; key; mode })
 
-  let set_mode mode =
-    match !mode_ref with
-    | None ->
-        mode_ref := Some mode
-    | Some m when m = mode ->
-        ()
-    | Some _ ->
-        raise (Arg.Bad "only one of --encrypt or --decrypt may be specified")
+    | arg :: rest ->
+        match pending with
+        | Some Key ->
+            loop None input output (Some arg) mode rest
+
+        | Some Input ->
+            loop None (Some arg) output key mode rest
+
+        | Some Output ->
+            loop None input (Some arg) key mode rest
+
+        | None ->
+            if String.length arg > 1 && arg.[0] = '-' then
+              let pending, mode =
+                String.fold_left
+                  (fun (pending, mode) c ->
+                    match c with
+                    | '-' -> (pending, mode)
+                    | 'e' -> (pending, Some Encrypt)
+                    | 'd' -> (pending, Some Decrypt)
+                    | 'k' -> (Some Key, mode)
+                    | 'i' -> (Some Input, mode)
+                    | 'o' -> (Some Output, mode)
+                    | 'h' -> (
+                       Out_channel.output_string stderr help;
+                       Out_channel.flush stderr;
+                       exit 0
+                      )
+                    | c ->
+                        invalid_arg
+                          ("Unknown option: -" ^ String.make 1 c))
+                  (None, mode)
+                  arg
+              in
+
+              loop pending input output key mode rest
+            else
+              invalid_arg ("Unexpected argument: " ^ arg)
   in
 
-  let specs =
-    [
-      ("--input", Arg.String (fun s -> input_ref := Some s),
-       "PATH Read input from PATH");
-      ("-i", Arg.String (fun s -> input_ref := Some s),
-       "PATH Alias for --input");
-
-      ("--output", Arg.String (fun s -> output_ref := Some s),
-       "PATH Write output to PATH");
-      ("-o", Arg.String (fun s -> output_ref := Some s),
-       "PATH Alias for --output");
-
-      ("--key", Arg.String (fun s -> key_ref := Some s),
-       "PATH Read password/key from PATH");
-      ("-k", Arg.String (fun s -> key_ref := Some s),
-       "PATH Alias for --key");
-
-      ("--encrypt", Arg.Unit (fun () -> set_mode Encrypt),
-       " Encrypt input");
-      ("-e", Arg.Unit (fun () -> set_mode Encrypt),
-       " Alias for --encrypt");
-
-      ("--decrypt", Arg.Unit (fun () -> set_mode Decrypt),
-       " Decrypt input");
-      ("-d", Arg.Unit (fun () -> set_mode Decrypt),
-       " Alias for --decrypt");
-    ]
-  in
-
-  let usage = "Usage: ok (--encrypt | --decrypt) [options]" in
-
-  let anon arg =
-    raise (Arg.Bad ("unexpected positional argument: " ^ arg))
-  in
-
-  Arg.parse specs anon usage;
-
-  let mode =
-    match !mode_ref with
-    | Some mode ->
-        mode
-    | None ->
-        Arg.usage specs usage;
-        exit 0
-  in
-
-  {
-    input = !input_ref;
-    output = !output_ref;
-    key = !key_ref;
-    mode;
-  }
+  loop
+    None
+    None
+    None
+    None
+    None
+    (Array.to_list argv |> List.tl)
 
 let create_nonce base counter last =
   if Int32.compare counter 0l < 0 ||
@@ -88,38 +91,32 @@ let create_nonce base counter last =
 
   Bytes.blit base 0 nonce 0 n;
 
-  Bytes.set nonce (n + 0)
-    (Char.chr
-       (Int32.to_int
-          (Int32.logand counter 0xffl)));
+  Bytes.set_uint8 nonce (n + 0)
+    (Int32.to_int
+       (Int32.logand counter 0xffl));
 
-  Bytes.set nonce (n + 1)
-    (Char.chr
-       (Int32.to_int
-          (Int32.logand
-             (Int32.shift_right_logical counter 8)
-             0xffl)));
+  Bytes.set_uint8 nonce (n + 1)
+    (Int32.to_int
+       (Int32.logand
+          (Int32.shift_right_logical counter 8)
+          0xffl));
 
-  Bytes.set nonce (n + 2)
-    (Char.chr
-       (Int32.to_int
-          (Int32.logand
-             (Int32.shift_right_logical counter 16)
-             0xffl)));
+  Bytes.set_uint8 nonce (n + 2)
+    (Int32.to_int
+       (Int32.logand
+          (Int32.shift_right_logical counter 16)
+          0xffl));
 
-  let high =
-    Int32.to_int
-      (Int32.logand
-         (Int32.shift_right_logical counter 24)
-         0x7fl)
-  in
-  let high =
-    if last then high lor 0x80 else high
-  in
-
-  Bytes.set nonce (n + 3) (Char.chr high);
+  Bytes.set_uint8 nonce (n + 3)
+    ((Int32.to_int
+        (Int32.logand
+           (Int32.shift_right_logical counter 24)
+           0x7fl))
+     lor
+     (if last then 0x80 else 0));
 
   nonce
+
 
 let random_bytes len =
   let b = Bytes.create len in
@@ -160,12 +157,13 @@ let read_password reprompt =
   password
 
 let () =
+  let args = parse Sys.argv in 
+
   let password = match args.key with
     | Some p -> In_channel.input_all @@ In_channel.open_bin p
     | None -> match args.mode with
       | Encrypt -> read_password true
-      | Decrypt -> read_password false
-      | _ -> invalid_arg "Unreachable" in  
+      | Decrypt -> read_password false in
   
   let input = match args.input with
     | Some p -> open_in_bin p
@@ -185,8 +183,7 @@ let () =
         let b = Bytes.create 16 in
         ignore @@ In_channel.input input b 0 16;
         b
-      )
-    | _ -> invalid_arg "Unreachable" in
+      ) in
 
   let hash = match Argon2.hash
     ~t_cost:2
@@ -211,70 +208,83 @@ let () =
         let b = Bytes.create 8 in
         ignore @@ In_channel.input input b 0 8;
         b
-      )
-    | _ -> invalid_arg "Unreachable" in
+      ) in
 
-  let quit = ref false in
-  let counter = ref 0l in
- 
+  let read_chunk input size =
+    let buf = Bytes.create size in
+
+    let rec loop off =
+      if off = size then
+        off
+      else
+        match In_channel.input input buf off (size - off) with
+        | 0 -> off
+        | n -> loop (off + n)
+    in
+
+    let len = loop 0 in
+
+    (buf, len)
+  in
+
   match args.mode with
-    | Encrypt -> (
-      let buffer_length = 2 * 1024 * 1024 in
-      let buf = Bytes.create buffer_length in
+  | Encrypt ->
+      let chunk_size = 2 * 1024 * 1024 in
 
-      while not !quit do
-        let read = In_channel.input input buf 0 buffer_length in
-
-        if read == 0 then
-          quit := true;
-
-        let nonce = Bytes.to_string @@ create_nonce nonce_base !counter @@ not !quit in
-
-        let (data, tag) = Cipher.authenticate_encrypt_tag ~key:hash ~nonce:nonce @@ Bytes.to_string @@ Bytes.sub buf 0 read in
-
-        Out_channel.output_string output data;
-        Out_channel.output_string output tag;
-        Out_channel.flush output;
-    
-        counter := Int32.add !counter 1l
-      done
-    )
-    | Decrypt -> (
-      let buffer_length = 2 * 1024 * 1024 in
-      let tag_length = 16 in
-      let record_length = buffer_length + tag_length in
-      let buf = Bytes.create record_length in
-
-      let rec fill offset =
-        if offset = record_length then
-          offset
+      let rec encrypt counter (buf, len) =
+        if len = 0 then ()
         else
-          let n =
-            In_channel.input input buf offset (record_length - offset)
-          in
-          if n = 0 then
-            offset
-          else
-            fill (offset + n)
-      in
+          let next = read_chunk input chunk_size in
+          let last = snd next = 0 in
 
-      while not !quit do
-        let read = fill 0 in
-
-        if read = 0 then
-          failwith "truncated ciphertext";
-
-        if read = record_length then begin
-          (* A complete data record. *)
-          let data =
-            Bytes.sub_string buf 0 buffer_length
-          in
-          let tag =
-            Bytes.sub_string buf buffer_length tag_length
-          in
           let nonce =
             Bytes.to_string
-              (create_nonce nonce_base !counter true)
+              (create_nonce nonce_base counter last)
+          in
+
+          let data, tag =
+            Cipher.authenticate_encrypt_tag
+              ~key:hash
+              ~nonce
+              (Bytes.sub_string buf 0 len)
+          in
+
+          Out_channel.output_string output data;
+          Out_channel.output_string output tag;
+
+          if not last then
+            encrypt (Int32.succ counter) next
+      in
+
+      encrypt 0l (read_chunk input chunk_size);
+      Out_channel.flush output
+
+  | Decrypt ->
+      let chunk_size = 2 * 1024 * 1024 in
+      let tag_size = 16 in
+      let record_size = chunk_size + tag_size in
+
+      let rec decrypt counter (buf, len) =
+        if len = 0 then ()
+        else begin
+          if len < tag_size then
+            failwith "Corrupted file";
+
+          let next = read_chunk input record_size in
+          let last = snd next = 0 in
+          let data_len = len - tag_size in
+
+          let data =
+            Bytes.sub_string buf 0 data_len
+          in
+
+          let tag =
+            Bytes.sub_string buf data_len tag_size
+          in
+
+          let nonce =
+            Bytes.to_string
+              (create_nonce nonce_base counter last)
           in
 
           match
@@ -286,69 +296,14 @@ let () =
           with
           | None ->
               failwith "Incorrect password/corrupted file"
+
           | Some plaintext ->
               Out_channel.output_string output plaintext;
-              counter := Int32.add !counter 1l
-        end else begin
-          if read < tag_length then
-            failwith "truncated ciphertext";
 
-          let payload_length = read - tag_length in
-          let eof_tag =
-            Bytes.sub_string buf payload_length tag_length
-          in
-
-          if payload_length > 0 then begin
-            if payload_length < tag_length then
-              failwith "truncated ciphertext";
-
-            let data_length = payload_length - tag_length in
-            let data =
-              Bytes.sub_string buf 0 data_length
-            in
-            let tag =
-              Bytes.sub_string buf data_length tag_length
-            in
-            let nonce =
-              Bytes.to_string
-                (create_nonce nonce_base !counter true)
-            in
-
-            match
-              Cipher.authenticate_decrypt_tag
-                ~key:hash
-                ~nonce
-                ~tag
-                data
-            with
-            | None ->
-                failwith "Incorrect password/corrupted file"
-            | Some plaintext ->
-                Out_channel.output_string output plaintext;
-                counter := Int32.add !counter 1l
-          end;
-
-          let nonce =
-            Bytes.to_string
-              (create_nonce nonce_base !counter false)
-          in
-
-          match
-            Cipher.authenticate_decrypt_tag
-              ~key:hash
-              ~nonce
-              ~tag:eof_tag
-              ""
-          with
-          | None ->
-              failwith "Incorrect password/corrupted file"
-          | Some plaintext ->
-              if plaintext <> "" then
-                failwith "invalid EOF record";
-              quit := true
+              if not last then
+                decrypt (Int32.succ counter) next
         end
-      done;
+      in
 
+      decrypt 0l (read_chunk input record_size);
       Out_channel.flush output
-    )
-   | Help -> invalid_arg "Unreachable"

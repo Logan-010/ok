@@ -54,6 +54,7 @@
             ocamlPackages.ocamlformat
             ocamlPackages.utop
             ocamlPackages.findlib
+            ocamlPackages.ocaml-print-intf
 
             ocamlPackages.argon2
             ocamlPackages.mirage-crypto

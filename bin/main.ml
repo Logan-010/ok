@@ -30,6 +30,16 @@ let random_bytes len =
 
   b
 
+let read_exact ic buf len =
+  let rec loop filled =
+    if filled = len then len
+    else
+      let n = In_channel.input ic buf filled (len - filled) in
+      if n = 0 then filled
+      else loop (filled + n)
+  in
+  loop 0
+
 let read_password reprompt =
   let read_hidden prompt =
     Out_channel.output_string stderr prompt;
@@ -69,7 +79,10 @@ let () =
   let password =
     match args.key_file with
     | Some p -> In_channel.input_all @@ In_channel.open_bin p
-    | None -> read_password @@ args.encrypt
+    | None -> (
+        match args.password with
+        | Some p -> p
+        | None -> read_password @@ args.encrypt)
   in
 
   let input = match args.input with Some p -> open_in_bin p | None -> stdin in
@@ -116,7 +129,7 @@ let () =
     let buf = Bytes.create chunk_size in
 
     let rec loop counter =
-      let read = In_channel.input input buf 0 chunk_size in
+      let read = read_exact input buf chunk_size in
       let last = read != chunk_size in
       let nonce = create_nonce nonce_base counter last in
 
@@ -137,7 +150,7 @@ let () =
     let buf = Bytes.create @@ (chunk_size + 16) in
 
     let rec loop counter =
-      let read = In_channel.input input buf 0 @@ (chunk_size + 16) in
+      let read = read_exact input buf (chunk_size + 16) in
       let last = read != chunk_size + 16 in
       let nonce = create_nonce nonce_base counter last in
 
